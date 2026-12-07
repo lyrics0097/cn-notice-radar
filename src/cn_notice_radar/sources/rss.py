@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from urllib.parse import urljoin
 
 from ..extractors.wechat import extract_wechat_urls
 from ..models import NoticeItem, SourceConfig
-from .base import HttpFetcher, SourcePlugin, stable_uid
+from .base import HttpFetcher, SourcePlugin, is_safe_http_url, stable_uid
 
 _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 
@@ -37,19 +38,27 @@ class RssSource(SourcePlugin):
         if rss_items:
             for node in rss_items[: config.max_items]:
                 title = (node.findtext("title") or "").strip()
-                link = (node.findtext("link") or "").strip()
+                raw_link = (node.findtext("link") or "").strip()
                 desc = node.findtext("description") or ""
                 pub = (node.findtext("pubDate") or "").strip()
                 guid = (node.findtext("guid") or "").strip()
-                if not title and not link:
+                if not title and not raw_link:
                     continue
-                wechat_urls = extract_wechat_urls(f"{link}\n{desc}")
+                if raw_link:
+                    link = urljoin(config.url, raw_link)
+                    if not is_safe_http_url(link):
+                        continue
+                else:
+                    link = config.url
+                wechat_urls = [
+                    u for u in extract_wechat_urls(f"{link}\n{desc}") if is_safe_http_url(u)
+                ]
                 items.append(
                     NoticeItem(
                         source_id=config.id,
                         uid=guid or stable_uid(config.id, link, title),
                         title=title or link,
-                        url=link or config.url,
+                        url=link,
                         published_at=pub,
                         summary=_strip_html(desc),
                         wechat_urls=wechat_urls,
@@ -61,7 +70,7 @@ class RssSource(SourcePlugin):
         atom_entries = [el for el in root.iter() if _local_name(el.tag) == "entry"]
         for entry in atom_entries[: config.max_items]:
             title = ""
-            link = ""
+            raw_link = ""
             summary = ""
             pub = ""
             entry_id = ""
@@ -71,23 +80,31 @@ class RssSource(SourcePlugin):
                     title = (child.text or "").strip()
                 elif lname == "link":
                     href = (child.attrib.get("href") or "").strip()
-                    if href and (not link or child.attrib.get("rel", "alternate") == "alternate"):
-                        link = href
+                    if href and (not raw_link or child.attrib.get("rel", "alternate") == "alternate"):
+                        raw_link = href
                 elif lname in {"summary", "content"} and not summary:
                     summary = child.text or ""
                 elif lname in {"updated", "published"} and not pub:
                     pub = (child.text or "").strip()
                 elif lname == "id":
                     entry_id = (child.text or "").strip()
-            if not title and not link:
+            if not title and not raw_link:
                 continue
-            wechat_urls = extract_wechat_urls(f"{link}\n{summary}")
+            if raw_link:
+                link = urljoin(config.url, raw_link)
+                if not is_safe_http_url(link):
+                    continue
+            else:
+                link = config.url
+            wechat_urls = [
+                u for u in extract_wechat_urls(f"{link}\n{summary}") if is_safe_http_url(u)
+            ]
             items.append(
                 NoticeItem(
                     source_id=config.id,
                     uid=entry_id or stable_uid(config.id, link, title),
                     title=title or link,
-                    url=link or config.url,
+                    url=link,
                     published_at=pub,
                     summary=_strip_html(summary),
                     wechat_urls=wechat_urls,

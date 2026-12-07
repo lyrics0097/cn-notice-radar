@@ -60,3 +60,54 @@ def test_cli_check_once_with_zero_enabled_sources_json(tmp_path: Path, capsys) -
     report = json.loads(capsys.readouterr().out)
     assert report["dry_run"] is True
     assert report["source_reports"] == []
+
+
+def test_cli_check_once_json_keeps_stdout_pure_with_console_notifier(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from cn_notice_radar.sources.base import HttpFetcher
+
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>2026 Summer Camp Open</title>
+        <link>https://notice.example.edu.cn/camp-2026</link>
+      </item>
+    </channel></rss>
+    """
+    monkeypatch.setattr(
+        HttpFetcher,
+        "fetch_bytes",
+        lambda self, url, timeout=15.0, headers=None: (rss_xml, "application/xml; charset=utf-8"),
+    )
+
+    cfg_file = tmp_path / "json_mode.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "state_db": str(tmp_path / "state.sqlite3"),
+                "baseline_on_first_run": False,
+                "global_rules": {"include_keywords": ["Summer Camp"]},
+                "sources": [
+                    {
+                        "id": "demo-rss",
+                        "name": "Demo RSS",
+                        "type": "rss",
+                        "url": "https://notice.example.edu.cn/rss.xml",
+                        "fetch_detail": False,
+                        "enabled": True,
+                    }
+                ],
+                "notifiers": [{"id": "c1", "type": "console", "enabled": True}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rc = cli_main(["check", "--once", "-c", str(cfg_file), "--json"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["source_reports"][0]["notified_count"] == 1
+    assert "[RADAR MATCH]" in captured.err
+    assert "[RADAR MATCH]" not in captured.out

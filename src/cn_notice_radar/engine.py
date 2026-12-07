@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import TextIO
 
 from .extractors import ImageOcrExtractor, WeChatArticleExtractor
 from .models import CycleReport, NoticeItem, RadarConfig, SourceConfig, SourceRunReport
-from .notifiers import NotifierPlugin, create_notifier_plugin
+from .notifiers import NotifierPlugin, create_notifier_plugin, sanitize_webhook_error
 from .rules import RuleEngine
 from .sources import HttpFetcher, SourcePlugin, create_source_plugin, parse_detail_html
 from .state import SQLiteStateStore
@@ -27,6 +28,7 @@ class RadarEngine:
         ocr_extractor: ImageOcrExtractor | None = None,
         notifiers: list[NotifierPlugin] | None = None,
         source_plugins: dict[str, SourcePlugin] | None = None,
+        console_stream: TextIO | None = None,
     ) -> None:
         self.config = config
         self.state = state_store or SQLiteStateStore(config.state_db)
@@ -42,7 +44,9 @@ class RadarEngine:
             self.notifiers = notifiers
         else:
             self.notifiers = [
-                create_notifier_plugin(nf) for nf in config.notifiers if nf.enabled
+                create_notifier_plugin(nf, console_stream=console_stream)
+                for nf in config.notifiers
+                if nf.enabled
             ]
 
     def _enrich_item(self, item: NoticeItem, src_cfg: SourceConfig) -> tuple[int, int]:
@@ -195,7 +199,13 @@ class RadarEngine:
                         notifier.send(matched_items, source_name=src_cfg.name)
                         any_sent = True
                     except Exception as exc:
-                        notify_errors.append(f"{type(notifier).__name__}: {exc}")
+                        sensitive = (
+                            [str(getattr(notifier, "url", ""))]
+                            if getattr(notifier, "url", "")
+                            else []
+                        )
+                        safe_err = sanitize_webhook_error(str(exc), sensitive)
+                        notify_errors.append(f"{type(notifier).__name__}: {safe_err}")
                 if any_sent:
                     notified_count = len(matched_items)
                     for item in matched_items:

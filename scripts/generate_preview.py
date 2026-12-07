@@ -132,7 +132,7 @@ def generate_social_preview(output_path: Path) -> None:
         ("  [PASS] 4-hop HTML -> Detail -> WeChat -> 3x OCR", (52, 211, 153), f_mono),
         ("  [PASS] Bidirectional fault isolation & circuit breaker", (52, 211, 153), f_mono),
         ("  [PASS] Idempotency guard & SMTP X-Radar-Auto MIME", (52, 211, 153), f_mono),
-        ("5 passed in 0.12s  (100% offline, stdlib unittest.mock)", (74, 222, 128), f_mono_b),
+        ("8 passed  (100% offline, URL whitelist + secret redaction)", (74, 222, 128), f_mono_b),
     ]
     ty = ry1 + 50
     for text, color, font in term_lines:

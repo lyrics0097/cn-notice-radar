@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+from typing import TextIO
+
 from ..models import NotifierConfig
 from .base import NotifierPlugin
 from .console import ConsoleNotifier
 from .email_smtp import SmtpEmailNotifier
-from .webhook import WebhookNotifier, build_webhook_payload
+from .webhook import (
+    WebhookNotifier,
+    build_webhook_payload,
+    redact_webhook_url,
+    sanitize_webhook_error,
+)
 
 
-def create_notifier_plugin(cfg: NotifierConfig) -> NotifierPlugin:
+def create_notifier_plugin(
+    cfg: NotifierConfig,
+    *,
+    console_stream: TextIO | None = None,
+) -> NotifierPlugin:
     ntype = cfg.type.lower()
     opts = cfg.options
     if ntype == "console":
-        return ConsoleNotifier()
+        return ConsoleNotifier(stream=console_stream)
     if ntype == "webhook":
         return WebhookNotifier(
             url=str(opts.get("url", "")),
@@ -41,5 +52,7 @@ __all__ = [
     "WebhookNotifier",
     "SmtpEmailNotifier",
     "build_webhook_payload",
+    "redact_webhook_url",
+    "sanitize_webhook_error",
     "create_notifier_plugin",
 ]

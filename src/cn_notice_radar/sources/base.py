@@ -7,15 +7,37 @@ import re
 import urllib.request
 from abc import ABC, abstractmethod
 from typing import Callable
+from urllib.parse import urlparse
 
 from ..models import NoticeItem, SourceConfig
 
 DEFAULT_USER_AGENT = "cn-notice-radar/0.1 (+https://github.com/lyrics0097/cn-notice-radar)"
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB safety cap
+ALLOWED_HTTP_SCHEMES = frozenset({"http", "https"})
 _CHARSET_RE = re.compile(r"charset=([A-Za-z0-9_-]+)", flags=re.IGNORECASE)
 _META_CHARSET_RE = re.compile(
     rb"<meta[^>]+charset=[\"']?([A-Za-z0-9_-]+)", flags=re.IGNORECASE
 )
+
+
+def validate_http_url(url: str) -> str:
+    """Validate that a URL strictly uses http:// or https:// with a non-empty host."""
+    candidate = (url or "").strip()
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in ALLOWED_HTTP_SCHEMES or not parsed.netloc:
+        raise ValueError(
+            f"Unsupported or invalid URL scheme (only http/https allowed): {candidate!r}"
+        )
+    return candidate
+
+
+def is_safe_http_url(url: str) -> bool:
+    """Return True if URL uses http:// or https:// with a non-empty host."""
+    try:
+        validate_http_url(url)
+        return True
+    except ValueError:
+        return False
 
 
 def decode_html_bytes(raw: bytes, content_type: str = "") -> str:
@@ -70,10 +92,11 @@ class HttpFetcher:
         timeout: float = 15.0,
         headers: dict[str, str] | None = None,
     ) -> tuple[bytes, str]:
+        safe_url = validate_http_url(url)
         req_headers = {"User-Agent": self.user_agent}
         if headers:
             req_headers.update(headers)
-        req = urllib.request.Request(url=url, headers=req_headers, method="GET")
+        req = urllib.request.Request(url=safe_url, headers=req_headers, method="GET")
         with self._urlopen(req, timeout=timeout) as resp:  # type: ignore[operator]
             raw = resp.read(self.max_bytes + 1)
             if len(raw) > self.max_bytes:

@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from ..extractors.wechat import extract_wechat_urls
 from ..models import NoticeItem, SourceConfig
-from .base import HttpFetcher, SourcePlugin, stable_uid
+from .base import HttpFetcher, SourcePlugin, is_safe_http_url, stable_uid
 
 
 class _LinkExtractor(HTMLParser):
@@ -23,7 +23,7 @@ class _LinkExtractor(HTMLParser):
         if tag.lower() == "a":
             attr_map = dict(attrs)
             href = (attr_map.get("href") or "").strip()
-            if href and not href.startswith(("javascript:", "mailto:", "#")):
+            if href and not href.lower().startswith(("javascript:", "mailto:", "#")):
                 self._in_a = True
                 self._href = href
                 self._buf = []
@@ -88,13 +88,23 @@ def parse_detail_html(html: str, base_url: str) -> tuple[str, list[str], list[st
     parser.feed(html)
     visible_text = "\n".join(parser.text_parts)
 
-    abs_hrefs = [urljoin(base_url, h) for h in parser.hrefs]
-    wechat_urls = extract_wechat_urls("\n".join([*abs_hrefs, html]))
+    abs_hrefs = [
+        resolved
+        for h in parser.hrefs
+        if is_safe_http_url(resolved := urljoin(base_url, h))
+    ]
+    wechat_urls = [
+        u
+        for u in extract_wechat_urls("\n".join([*abs_hrefs, html]))
+        if is_safe_http_url(u)
+    ]
     image_urls = list(
         dict.fromkeys(
-            urljoin(base_url, src)
+            resolved
             for src in parser.img_srcs
-            if src and not src.lower().endswith((".ico", ".svg"))
+            if src
+            and not src.lower().endswith((".ico", ".svg"))
+            and is_safe_http_url(resolved := urljoin(base_url, src))
         )
     )
     return visible_text, wechat_urls, image_urls
@@ -116,6 +126,8 @@ class HtmlListSource(SourcePlugin):
         seen_urls: set[str] = set()
         for raw_href, title in parser.links:
             abs_url = urljoin(config.url, raw_href)
+            if not is_safe_http_url(abs_url):
+                continue
             if abs_url in seen_urls:
                 continue
             if config.link_pattern and not re.search(config.link_pattern, abs_url):

@@ -16,18 +16,31 @@ from __future__ import annotations
 import email
 import io
 import json
+import ssl
 import tempfile
 import urllib.error
 from pathlib import Path
 from typing import Any
 
+import pytest
 from PIL import Image
 
 from cn_notice_radar.engine import RadarEngine
 from cn_notice_radar.extractors import CallableOcrBackend, ImageOcrExtractor
-from cn_notice_radar.models import FilterRule, RadarConfig, SourceConfig
+from cn_notice_radar.extractors.image_ocr import (
+    MAX_UPSCALE_DIMENSION,
+    MAX_UPSCALE_PIXELS,
+    upscale_image_bytes,
+)
+from cn_notice_radar.models import FilterRule, NoticeItem, RadarConfig, SourceConfig
 from cn_notice_radar.notifiers import ConsoleNotifier, SmtpEmailNotifier, WebhookNotifier
-from cn_notice_radar.sources import HttpFetcher
+from cn_notice_radar.sources import (
+    HtmlListSource,
+    HttpFetcher,
+    RssSource,
+    parse_detail_html,
+    validate_http_url,
+)
 from cn_notice_radar.state import SQLiteStateStore
 
 
@@ -266,14 +279,22 @@ def test_bidirectional_fault_isolation_and_circuit_breaker() -> None:
 
 
 def test_smtp_email_mime_anti_loop_headers_and_webhook_payloads() -> None:
-    """Verify raw SMTP MIME headers (`X-Radar-Auto: true`) and multi-provider Webhook JSON."""
+    """Verify raw SMTP MIME headers (`X-Radar-Auto: true`), TLS context, and multi-provider Webhook JSON."""
     sent_raw_emails: list[bytes] = []
+    captured_contexts: list[Any] = []
 
     class FakeSmtpSsl:
-        def __init__(self, host: str, port: int, timeout: float = 15.0) -> None:
+        def __init__(
+            self,
+            host: str,
+            port: int,
+            timeout: float = 15.0,
+            context: ssl.SSLContext | None = None,
+        ) -> None:
             self.host = host
             self.port = port
             self.logged_in = False
+            captured_contexts.append(("ssl", context))
 
         def __enter__(self) -> "FakeSmtpSsl":
             return self
@@ -287,13 +308,31 @@ def test_smtp_email_mime_anti_loop_headers_and_webhook_payloads() -> None:
         def send_message(self, msg: Any) -> None:
             sent_raw_emails.append(msg.as_bytes())
 
+    class FakeSmtpStartTls:
+        def __init__(self, host: str, port: int, timeout: float = 15.0) -> None:
+            self.host = host
+            self.port = port
+
+        def __enter__(self) -> "FakeSmtpStartTls":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def starttls(self, context: ssl.SSLContext | None = None) -> None:
+            captured_contexts.append(("starttls", context))
+
+        def login(self, user: str, password: str) -> None:
+            return None
+
+        def send_message(self, msg: Any) -> None:
+            sent_raw_emails.append(msg.as_bytes())
+
     posted_webhooks: list[tuple[str, dict[str, Any]]] = []
 
     def fake_webhook_urlopen(req: Any, timeout: float = 10.0) -> _FakeHttpResponse:
         posted_webhooks.append((req.full_url, json.loads(req.data.decode("utf-8"))))
         return _FakeHttpResponse(b'{"ok": true}', content_type="application/json")
-
-    from cn_notice_radar.models import NoticeItem
 
     sample_items = [
         NoticeItem(
@@ -319,7 +358,24 @@ def test_smtp_email_mime_anti_loop_headers_and_webhook_payloads() -> None:
     )
     mail_notifier.send(sample_items, source_name="奖学金通道")
 
-    assert len(sent_raw_emails) == 1
+    starttls_notifier = SmtpEmailNotifier(
+        host="smtp.example.com",
+        port=587,
+        use_ssl=False,
+        username="bot@example.com",
+        password="fake-test-password",
+        sender="bot@example.com",
+        recipients=["alerts@example.com"],
+        smtp_cls=FakeSmtpStartTls,
+    )
+    starttls_notifier.send(sample_items, source_name="奖学金通道")
+
+    assert len(sent_raw_emails) == 2
+    assert len(captured_contexts) == 2
+    assert captured_contexts[0][0] == "ssl" and isinstance(captured_contexts[0][1], ssl.SSLContext)
+    assert captured_contexts[1][0] == "starttls" and isinstance(
+        captured_contexts[1][1], ssl.SSLContext
+    )
     parsed = email.message_from_bytes(sent_raw_emails[0])
     assert parsed["X-Radar-Auto"] == "true"
     assert parsed["Auto-Submitted"] == "auto-generated"
@@ -342,3 +398,169 @@ def test_smtp_email_mime_anti_loop_headers_and_webhook_payloads() -> None:
     assert by_provider["dingtalk"]["msgtype"] == "markdown"
     assert by_provider["wecom"]["msgtype"] == "markdown"
     assert by_provider["generic"]["count"] == 1
+
+
+def test_url_scheme_whitelist_blocks_non_http_and_filters_sources() -> None:
+    """Reject file://, ftp://, javascript: across HttpFetcher, WebhookNotifier, HTML, and RSS."""
+    urlopen_called = {"count": 0}
+
+    def should_not_open(req: Any, timeout: float = 15.0) -> _FakeHttpResponse:
+        urlopen_called["count"] += 1
+        raise AssertionError(f"urlopen must never be called for blocked URL: {req}")
+
+    fetcher = HttpFetcher(urlopen_fn=should_not_open)
+    unsafe_urls = [
+        "file:///etc/passwd",
+        "file://C:/Windows/win.ini",
+        "ftp://files.example.com/notice.txt",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "http:///missing-host",
+    ]
+    sample_item = NoticeItem(
+        source_id="sec",
+        uid="u-sec",
+        title="Security Test",
+        url="https://notice.example.edu.cn/ok",
+    )
+
+    for bad_url in unsafe_urls:
+        with pytest.raises(ValueError):
+            validate_http_url(bad_url)
+        with pytest.raises(ValueError):
+            fetcher.fetch_bytes(bad_url)
+        with pytest.raises(ValueError):
+            WebhookNotifier(url=bad_url, urlopen_fn=should_not_open)
+
+    # Also enforce scheme validation in WebhookNotifier.send even if mutated after init
+    wh = WebhookNotifier(url="https://hooks.example.com/ok", urlopen_fn=should_not_open)
+    wh.url = "file:///etc/passwd"
+    with pytest.raises(ValueError):
+        wh.send([sample_item], source_name="sec")
+
+    assert urlopen_called["count"] == 0
+
+    # HTML list & detail parsers strip non-http(s) links and images
+    mixed_list_html = b"""
+    <html><body>
+      <a href="file:///etc/passwd">Local Secret</a>
+      <a href="ftp://files.example.com/a.pdf">FTP File</a>
+      <a href="JAVASCRIPT:void(0)">JS Link</a>
+      <a href="/notices/valid.html">Valid Notice</a>
+    </body></html>
+    """
+    html_fetcher = HttpFetcher(urlopen_fn=lambda req, timeout=15.0: _FakeHttpResponse(mixed_list_html))
+    html_cfg = SourceConfig(
+        id="html-sec",
+        name="HTML Sec",
+        type="html_list",
+        url="https://notice.example.edu.cn/list/",
+    )
+    html_items = HtmlListSource().fetch_items(html_cfg, html_fetcher)
+    assert [it.url for it in html_items] == ["https://notice.example.edu.cn/notices/valid.html"]
+
+    detail_html = """
+    <html><body>
+      <a href="file:///etc/shadow">Bad Link</a>
+      <img src="file:///etc/passwd" />
+      <img src="ftp://img.example.com/a.png" />
+      <img src="/assets/roster.png" />
+    </body></html>
+    """
+    _, _, detail_imgs = parse_detail_html(detail_html, base_url="https://notice.example.edu.cn/n/1")
+    assert detail_imgs == ["https://notice.example.edu.cn/assets/roster.png"]
+
+    # RSS 2.0 & Atom sources strip non-http(s) links
+    mixed_rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item><title>Evil File</title><link>file:///etc/passwd</link></item>
+      <item><title>Evil FTP</title><link>ftp://files.example.org/x</link></item>
+      <item><title>Evil JS</title><link>javascript:alert(1)</link></item>
+      <item><title>Safe Item</title><link>https://jobs.example.org/safe</link></item>
+    </channel></rss>
+    """
+    rss_fetcher = HttpFetcher(
+        urlopen_fn=lambda req, timeout=15.0: _FakeHttpResponse(mixed_rss, "application/xml")
+    )
+    rss_cfg = SourceConfig(id="rss-sec", name="RSS Sec", type="rss", url="https://jobs.example.org/rss")
+    rss_items = RssSource().fetch_items(rss_cfg, rss_fetcher)
+    assert [it.url for it in rss_items] == ["https://jobs.example.org/safe"]
+
+    mixed_atom = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry><title>Bad Atom</title><link href="file:///etc/hosts"/></entry>
+      <entry><title>Good Atom</title><link href="https://jobs.example.org/atom-ok"/></entry>
+    </feed>
+    """
+    atom_fetcher = HttpFetcher(
+        urlopen_fn=lambda req, timeout=15.0: _FakeHttpResponse(mixed_atom, "application/xml")
+    )
+    atom_items = RssSource().fetch_items(rss_cfg, atom_fetcher)
+    assert [it.url for it in atom_items] == ["https://jobs.example.org/atom-ok"]
+
+
+def test_webhook_error_redaction_and_ocr_pixel_cap() -> None:
+    """Verify webhook secret tokens never leak into errors/SQLite and OCR upscale enforces OOM caps."""
+    secret_ding_url = "https://oapi.dingtalk.com/robot/send?access_token=SUPER_SECRET_DING_TOKEN_999"
+    secret_feishu_url = "https://open.feishu.cn/open-apis/bot/v2/hook/FEISHU_SECRET_UUID_888"
+
+    def failing_urlopen(req: Any, timeout: float = 10.0) -> _FakeHttpResponse:
+        raise urllib.error.HTTPError(
+            req.full_url, 403, f"Forbidden for {req.full_url}", hdrs=None, fp=None
+        )
+
+    rss_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>2026 Scholarship Notice</title>
+        <link>https://notice.example.edu.cn/s/1</link>
+      </item>
+    </channel></rss>
+    """
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "redact.sqlite3"
+        cfg = RadarConfig(
+            state_db=str(db_path),
+            baseline_on_first_run=False,
+            global_rules=FilterRule(include_keywords=["Scholarship"]),
+            sources=[
+                SourceConfig(
+                    id="src-wh",
+                    name="Webhook Redact Test",
+                    type="rss",
+                    url="https://notice.example.edu.cn/rss.xml",
+                    fetch_detail=False,
+                )
+            ],
+        )
+        store = SQLiteStateStore(db_path)
+        engine = RadarEngine(
+            config=cfg,
+            state_store=store,
+            fetcher=HttpFetcher(
+                urlopen_fn=lambda req, timeout=15.0: _FakeHttpResponse(rss_xml, "application/xml")
+            ),
+            notifiers=[
+                WebhookNotifier(url=secret_ding_url, provider="dingtalk", urlopen_fn=failing_urlopen),
+                WebhookNotifier(url=secret_feishu_url, provider="feishu", urlopen_fn=failing_urlopen),
+            ],
+        )
+        report = engine.run_once()
+        sr = report.source_reports[0]
+        assert sr.ok is False
+        assert "SUPER_SECRET_DING_TOKEN_999" not in sr.error
+        assert "FEISHU_SECRET_UUID_888" not in sr.error
+        assert "<redacted>" in sr.error
+
+        meta = store.get_source_meta("src-wh")
+        assert "SUPER_SECRET_DING_TOKEN_999" not in meta["last_error"]
+        assert "FEISHU_SECRET_UUID_888" not in meta["last_error"]
+
+    # OCR 3x upscale pixel cap test: 2500x2000 * 3 = 7500x6000 (45M px) -> capped safely
+    large_png = _make_tiny_png(2500, 2000)
+    capped_bytes = upscale_image_bytes(large_png, scale=3.0)
+    with Image.open(io.BytesIO(capped_bytes)) as out_im:
+        w, h = out_im.size
+        assert max(w, h) <= MAX_UPSCALE_DIMENSION
+        assert w * h <= MAX_UPSCALE_PIXELS

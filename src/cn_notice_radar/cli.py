@@ -50,7 +50,7 @@ def _print_cycle_summary(report_dict: dict[str, object], as_json: bool) -> None:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
-    engine = RadarEngine(cfg)
+    engine = RadarEngine(cfg, console_stream=sys.stderr if args.json else None)
     report = engine.run_once(dry_run=args.dry_run)
     _print_cycle_summary(asdict(report), as_json=args.json)
     return 0 if report.all_ok or report.any_ok or not report.source_reports else 1
@@ -59,7 +59,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
 def _cmd_watch(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     interval = args.interval if args.interval is not None else cfg.poll_interval_seconds
-    engine = RadarEngine(cfg)
+    engine = RadarEngine(cfg, console_stream=sys.stderr if args.json else None)
     cycle = 0
     try:
         while True:

@@ -13,8 +13,17 @@ class OcrBackend(Protocol):
         """Recognize text from preprocessed PNG/JPEG image bytes."""
 
 
-def upscale_image_bytes(image_bytes: bytes, scale: float = 3.0) -> bytes:
-    """Upscale image using bicubic interpolation and grayscale normalization when Pillow is installed."""
+MAX_UPSCALE_DIMENSION = 6000
+MAX_UPSCALE_PIXELS = 25_000_000
+
+
+def upscale_image_bytes(
+    image_bytes: bytes,
+    scale: float = 3.0,
+    max_dimension: int = MAX_UPSCALE_DIMENSION,
+    max_pixels: int = MAX_UPSCALE_PIXELS,
+) -> bytes:
+    """Upscale image using bicubic interpolation and grayscale normalization with OOM pixel caps."""
     if scale <= 1.0:
         return image_bytes
     try:
@@ -26,6 +35,14 @@ def upscale_image_bytes(image_bytes: bytes, scale: float = 3.0) -> bytes:
         gray = ImageOps.grayscale(img)
         new_w = max(1, int(round(gray.width * scale)))
         new_h = max(1, int(round(gray.height * scale)))
+        if max_dimension > 0 and max(new_w, new_h) > max_dimension:
+            ratio = max_dimension / float(max(new_w, new_h))
+            new_w = max(1, int(new_w * ratio))
+            new_h = max(1, int(new_h * ratio))
+        if max_pixels > 0 and (new_w * new_h) > max_pixels:
+            ratio = (max_pixels / float(new_w * new_h)) ** 0.5
+            new_w = max(1, int(new_w * ratio))
+            new_h = max(1, int(new_h * ratio))
         resampling = getattr(Image, "Resampling", Image).BICUBIC
         resized = gray.resize((new_w, new_h), resample=resampling)
         out = io.BytesIO()

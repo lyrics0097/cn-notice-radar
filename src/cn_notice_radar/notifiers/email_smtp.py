@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 from email.message import EmailMessage
 from typing import Any, Callable
 
@@ -64,10 +65,33 @@ class SmtpEmailNotifier(NotifierPlugin):
         if not items or not self.recipients:
             return
         msg = self.build_message(items, source_name)
-        factory = self._smtp_ssl_cls if self.use_ssl else self._smtp_cls
-        with factory(self.host, self.port, timeout=self.timeout_seconds) as client:
+        tls_context = ssl.create_default_context()
+        if self.use_ssl:
+            if self._smtp_ssl_cls is smtplib.SMTP_SSL:
+                client_cm = self._smtp_ssl_cls(
+                    self.host, self.port, timeout=self.timeout_seconds, context=tls_context
+                )
+            else:
+                try:
+                    client_cm = self._smtp_ssl_cls(
+                        self.host, self.port, timeout=self.timeout_seconds, context=tls_context
+                    )
+                except TypeError:
+                    client_cm = self._smtp_ssl_cls(
+                        self.host, self.port, timeout=self.timeout_seconds
+                    )
+        else:
+            client_cm = self._smtp_cls(self.host, self.port, timeout=self.timeout_seconds)
+
+        with client_cm as client:
             if not self.use_ssl and hasattr(client, "starttls"):
-                client.starttls()
+                if self._smtp_cls is smtplib.SMTP:
+                    client.starttls(context=tls_context)
+                else:
+                    try:
+                        client.starttls(context=tls_context)
+                    except TypeError:
+                        client.starttls()
             if self.username and self.password:
                 client.login(self.username, self.password)
             client.send_message(msg)

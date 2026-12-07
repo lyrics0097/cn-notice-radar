@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .base import HttpFetcher, SourcePlugin
+from .base import HttpFetcher, SourcePlugin, is_safe_http_url, validate_http_url
 from .html_list import HtmlListSource, parse_detail_html
 from .rss import RssSource
 
@@ -26,4 +26,6 @@ __all__ = [
     "RssSource",
     "parse_detail_html",
     "create_source_plugin",
+    "validate_http_url",
+    "is_safe_http_url",
 ]
