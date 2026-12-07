@@ -1,21 +1,37 @@
 #!/usr/bin/env python3
 """Generate a clean 1280x640 24-bit RGB, 0-metadata GitHub Social Preview banner.
 
-Pure programmatic Pillow rendering (zero external assets, zero personal metadata).
+Swiss International Typographic / Industrial Specification aesthetic.
+Pure programmatic Pillow rendering (2x supersampled, zero external assets, zero metadata).
 """
 
 from __future__ import annotations
 
 import os
+import struct
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+
+
+# ---------------------------------------------------------------------------
+# Color Palette — Warm Archival Paper + Carbon Ink + Single Vermilion Accent
+# ---------------------------------------------------------------------------
+BG_PAPER = (247, 246, 242)      # #F7F6F2 warm archival off-white
+INK_PRIMARY = (18, 19, 21)      # #121315 deep charcoal printing ink
+INK_SECONDARY = (82, 88, 98)    # #525862 restrained technical slate
+INK_MUTED = (104, 110, 120)     # #686E78 quiet legible metadata gray
+RULE_LINE = (212, 209, 201)     # #D4D1C9 1px Swiss grid hairline
+ARROW_LINE = (142, 139, 132)    # #8E8B84 hairline flow connector
+ACCENT_RED = (201, 59, 43)      # #C93B2B Swiss vermilion (sole accent)
 
 
 def _load_font(candidates: list[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     font_dirs = [
         Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Windows" / "Fonts",
         Path("/usr/share/fonts/truetype"),
         Path("/usr/share/fonts/opentype"),
+        Path("/usr/share/fonts"),
         Path("/System/Library/Fonts"),
     ]
     for name in candidates:
@@ -23,134 +39,265 @@ def _load_font(candidates: list[str], size: int) -> ImageFont.FreeTypeFont | Ima
         if p.exists():
             return ImageFont.truetype(str(p), size=size)
         for d in font_dirs:
+            if not d.exists():
+                continue
             cand = d / name
             if cand.exists():
                 return ImageFont.truetype(str(cand), size=size)
     return ImageFont.load_default()
 
 
+def _measure_tracked(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    tracking: float = 0.0,
+) -> float:
+    if not text:
+        return 0.0
+    total = 0.0
+    for idx, ch in enumerate(text):
+        total += draw.textlength(ch, font=font)
+        if idx < len(text) - 1:
+            total += tracking
+    return total
+
+
+def _draw_tracked_text(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[float, float],
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    fill: tuple[int, int, int],
+    tracking: float = 0.0,
+    align_right: bool = False,
+) -> float:
+    x, y = xy
+    width = _measure_tracked(draw, text, font, tracking=tracking)
+    if align_right:
+        x -= width
+    cursor = x
+    for idx, ch in enumerate(text):
+        draw.text((cursor, y), ch, fill=fill, font=font)
+        cursor += draw.textlength(ch, font=font)
+        if idx < len(text) - 1:
+            cursor += tracking
+    return width
+
+
+def _draw_flow_arrow(
+    draw: ImageDraw.ImageDraw,
+    x1: float,
+    x2: float,
+    y: float,
+    color: tuple[int, int, int],
+    scale: int,
+) -> None:
+    """Draw a crisp engineering hairline horizontal arrow from x1 to x2."""
+    stroke = max(1, round(1.35 * scale))
+    head_len = 7.0 * scale
+    head_half_h = 4.0 * scale
+    # Shaft stops slightly before tip for crisp apex
+    draw.line([(x1, y), (x2 - stroke * 0.5, y)], fill=color, width=stroke)
+    # Open chevron arrowhead
+    draw.line([(x2 - head_len, y - head_half_h), (x2, y)], fill=color, width=stroke, joint="curve")
+    draw.line([(x2 - head_len, y + head_half_h), (x2, y)], fill=color, width=stroke, joint="curve")
+
+
+def _verify_clean_png(path: Path, expected_size: tuple[int, int]) -> None:
+    """Verify exact dimensions, 24-bit RGB mode, and strictly zero PNG metadata chunks."""
+    with Image.open(path) as im:
+        assert im.size == expected_size, f"Unexpected size: {im.size}"
+        assert im.mode == "RGB", f"Unexpected mode: {im.mode}"
+        assert im.info == {}, f"Unexpected PNG metadata: {im.info}"
+
+    raw = path.read_bytes()
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n", "Invalid PNG signature"
+    pos = 8
+    chunks: list[str] = []
+    while pos < len(raw):
+        length = struct.unpack(">I", raw[pos : pos + 4])[0]
+        ctype = raw[pos + 4 : pos + 8].decode("ascii")
+        chunks.append(ctype)
+        pos += 12 + length
+    allowed = {"IHDR", "IDAT", "IEND"}
+    extra = [c for c in chunks if c not in allowed]
+    assert not extra, f"Disallowed PNG chunks found: {extra}"
+
+
 def generate_social_preview(output_path: Path) -> None:
     W, H = 1280, 640
-    img = Image.new("RGB", (W, H), (11, 16, 29))
-    draw = ImageDraw.Draw(img)
+    S = 2  # 2x supersampling for print-grade typography and crisp vectors
+    MX = 80  # Left/Right page margin (1x)
+    CW = W - 2 * MX  # 1120px active Swiss grid width
 
-    # Subtle dark blueprint grid background
-    for x in range(0, W, 40):
-        draw.line([(x, 0), (x, H)], fill=(19, 28, 48), width=1)
-    for y in range(0, H, 40):
-        draw.line([(0, y), (W, y)], fill=(19, 28, 48), width=1)
+    hi = Image.new("RGB", (W * S, H * S), BG_PAPER)
+    draw = ImageDraw.Draw(hi)
 
-    # Soft radar concentric arcs in top-right corner
-    cx, cy = 1140, 95
-    for r, col in [(190, (20, 42, 68)), (135, (23, 56, 86)), (80, (28, 72, 108))]:
-        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=col, width=2)
-    draw.ellipse([cx - 7, cy - 7, cx + 7, cy + 7], fill=(56, 189, 248))
+    # Typography stack (Noto Sans SC + Arial Bold Neo-Grotesque + Consolas)
+    f_meta = _load_font(["consola.ttf", "DejaVuSansMono.ttf"], 14 * S)
+    f_num = _load_font(["consolab.ttf", "consola.ttf", "DejaVuSansMono-Bold.ttf"], 16 * S)
+    f_hero = _load_font(
+        ["arialbd.ttf", "Noto Sans SC Bold (TrueType).otf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"],
+        90 * S,
+    )
+    f_subtitle = _load_font(
+        ["Noto Sans SC Medium (TrueType).otf", "msyh.ttc", "Deng.ttf", "DejaVuSans.ttf"],
+        27 * S,
+    )
+    f_step_title = _load_font(
+        ["Noto Sans SC Bold (TrueType).otf", "msyhbd.ttc", "Dengb.ttf", "DejaVuSans-Bold.ttf"],
+        23 * S,
+    )
+    f_step_desc = _load_font(
+        ["Noto Sans SC (TrueType).otf", "msyh.ttc", "Deng.ttf", "DejaVuSans.ttf"],
+        16 * S,
+    )
+    f_footer = _load_font(["consola.ttf", "DejaVuSansMono.ttf"], 14 * S)
 
-    # Top accent bar
-    draw.rectangle([0, 0, W, 6], fill=(56, 189, 248))
-    draw.rectangle([W // 2, 0, W, 6], fill=(16, 185, 129))
-
-    # Fonts
-    f_title = _load_font(["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"], 46)
-    f_sub = _load_font(["msyhbd.ttc", "msyh.ttc", "simhei.ttf", "DejaVuSans.ttf"], 22)
-    f_pill = _load_font(["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"], 15)
-    f_sec = _load_font(["msyhbd.ttc", "msyh.ttc", "DejaVuSans-Bold.ttf"], 18)
-    f_body = _load_font(["msyh.ttc", "simhei.ttf", "DejaVuSans.ttf"], 15)
-    f_mono = _load_font(["consola.ttf", "DejaVuSansMono.ttf"], 14)
-    f_mono_b = _load_font(["consolab.ttf", "consola.ttf", "DejaVuSansMono-Bold.ttf"], 15)
-
-    # Header block
-    draw.rounded_rectangle([48, 34, 246, 66], radius=14, fill=(14, 52, 74), outline=(56, 189, 248), width=1)
-    draw.text((64, 41), "OPEN SOURCE  |  MIT", fill=(125, 211, 252), font=f_pill)
-
-    draw.text((48, 78), "CN-Notice-Radar", fill=(248, 250, 252), font=f_title)
-    draw.text(
-        (48, 134),
-        "中文生态双轨公告雷达 · 四级穿透（官网 -> 详情 -> 公众号 -> 3x 图片OCR）",
-        fill=(148, 163, 184),
-        font=f_sub,
+    # -----------------------------------------------------------------------
+    # 1. Top Metadata Header Bar (y = 54..96)
+    # -----------------------------------------------------------------------
+    meta_y = 59 * S
+    # Small crisp vermilion Swiss square registration mark
+    meta_bbox = draw.textbbox((0, 0), "LYRICS0097", font=f_meta)
+    meta_mid_y = meta_y + (meta_bbox[1] + meta_bbox[3]) / 2.0
+    sq_half = 3.5 * S
+    draw.rectangle(
+        [
+            MX * S,
+            meta_mid_y - sq_half,
+            MX * S + sq_half * 2,
+            meta_mid_y + sq_half,
+        ],
+        fill=ACCENT_RED,
     )
 
-    # Feature pills row
-    pills = [
-        ("4-Hop WeChat + 3x OCR", (16, 68, 56), (52, 211, 153)),
-        ("Fault-Isolated Dual Track", (23, 52, 86), (96, 165, 250)),
-        ("First-Run Baseline Guard", (62, 42, 88), (192, 132, 252)),
-        ("Zero-Network Quality Gate", (74, 46, 20), (251, 191, 36)),
-    ]
-    px = 48
-    for label, bg, fg in pills:
-        tw = draw.textlength(label, font=f_pill)
-        pw = int(tw) + 28
-        draw.rounded_rectangle([px, 178, px + pw, 210], radius=14, fill=bg, outline=fg, width=1)
-        draw.text((px + 14, 185), label, fill=fg, font=f_pill)
-        px += pw + 12
-
-    # Left Card: 4-Hop Penetration Pipeline
-    lx1, ly1, lx2, ly2 = 48, 232, 626, 592
-    draw.rounded_rectangle([lx1, ly1, lx2, ly2], radius=16, fill=(17, 25, 42), outline=(42, 58, 86), width=2)
-    draw.text((lx1 + 22, ly1 + 18), "双轨物理故障隔离 + 四级嵌套穿透流水线", fill=(226, 232, 240), font=f_sec)
-
-    hops = [
-        ("HOP 1", "官网列表页 / RSS 双轨增量采集", "HtmlListSource + RssSource 物理隔离，单源超时不阻塞", (56, 189, 248)),
-        ("HOP 2", "详情页正文清洗 & 外链自动提取", "自动 GBK/UTF-8 解码，精准识别内嵌公众号与图片", (99, 102, 241)),
-        ("HOP 3", "公开微信推文穿透 (mp.weixin.qq.com)", "提取 js_content 正文与 mmbiz 长图（纯公开、零绕过）", (16, 185, 129)),
-        ("HOP 4", "3x 双三次放大 + 可插拔 OCR + 规则推送", "Tesseract / PaddleOCR 识别纯图榜单 -> 飞书/钉钉/邮件", (245, 158, 11)),
-    ]
-    hy = ly1 + 60
-    for idx, (badge, h_title, h_desc, accent) in enumerate(hops):
-        draw.rounded_rectangle([lx1 + 22, hy, lx2 - 22, hy + 64], radius=10, fill=(23, 34, 56), outline=(48, 65, 94), width=1)
-        draw.rounded_rectangle([lx1 + 32, hy + 16, lx1 + 104, hy + 46], radius=8, fill=accent)
-        draw.text((lx1 + 43, hy + 22), badge, fill=(11, 16, 29), font=f_pill)
-        draw.text((lx1 + 118, hy + 10), h_title, fill=(241, 245, 249), font=f_sec)
-        draw.text((lx1 + 118, hy + 36), h_desc, fill=(148, 163, 184), font=f_body)
-        if idx < len(hops) - 1:
-            ax = lx1 + 68
-            draw.line([(ax, hy + 64), (ax, hy + 74)], fill=(100, 116, 139), width=2)
-        hy += 74
-
-    # Right Card: Terminal Preview & Offline Quality Gate
-    rx1, ry1, rx2, ry2 = 650, 232, 1232, 592
-    draw.rounded_rectangle([rx1, ry1, rx2, ry2], radius=16, fill=(13, 19, 32), outline=(42, 58, 86), width=2)
-    # macOS-style window header
-    draw.rounded_rectangle([rx1, ry1, rx2, ry1 + 36], radius=16, fill=(24, 34, 54))
-    draw.rectangle([rx1, ry1 + 20, rx2, ry1 + 36], fill=(24, 34, 54))
-    for i, col in enumerate([(239, 68, 68), (245, 158, 11), (34, 197, 94)]):
-        draw.ellipse([rx1 + 18 + i * 20, ry1 + 12, rx1 + 30 + i * 20, ry1 + 24], fill=col)
-    draw.text((rx1 + 88, ry1 + 10), "cn-notice-radar  --  CLI & Offline Quality Gate", fill=(148, 163, 184), font=f_mono)
-
-    term_lines = [
-        ("$ cn-notice-radar check --once -c radar.yaml", (125, 211, 252), f_mono_b),
-        ("[OK] edu-board: fetched=12 new=1 wechat=1 ocr=1 matched=1", (52, 211, 153), f_mono),
-        ("[RADAR MATCH] [Grad Admission] Summer Camp Notice", (251, 191, 36), f_mono_b),
-        ("  WeChat  : https://mp.weixin.qq.com/s/demo-camp-2026", (203, 213, 225), f_mono),
-        ("  OCR Hit : 3x Bicubic -> Roster Table Keyword Matched", (203, 213, 225), f_mono),
-        ("  Notify  : Feishu Webhook + SMTP (X-Radar-Auto: true)", (167, 243, 208), f_mono),
-        ("", (0, 0, 0), f_mono),
-        ("$ pytest -q  # Zero-Network Behavioral Quality Gate", (125, 211, 252), f_mono_b),
-        ("  [PASS] First-run baseline silence (0 alert flood)", (52, 211, 153), f_mono),
-        ("  [PASS] 4-hop HTML -> Detail -> WeChat -> 3x OCR", (52, 211, 153), f_mono),
-        ("  [PASS] Bidirectional fault isolation & circuit breaker", (52, 211, 153), f_mono),
-        ("  [PASS] Idempotency guard & SMTP X-Radar-Auto MIME", (52, 211, 153), f_mono),
-        ("8 passed  (100% offline, URL whitelist + secret redaction)", (74, 222, 128), f_mono_b),
-    ]
-    ty = ry1 + 50
-    for text, color, font in term_lines:
-        if text:
-            draw.text((rx1 + 20, ty), text, fill=color, font=font)
-        ty += 23
-
-    # Footer bar
-    draw.text(
-        (48, 606),
-        "Python 3.10+  |  SQLite Idempotency  |  Feishu / DingTalk / WeCom / SMTP  |  github.com/lyrics0097/cn-notice-radar",
-        fill=(100, 116, 139),
-        font=f_mono,
+    _draw_tracked_text(
+        draw,
+        ((MX + 16) * S, meta_y),
+        "LYRICS0097 / CN-NOTICE-RADAR",
+        font=f_meta,
+        fill=INK_SECONDARY,
+        tracking=1.25 * S,
     )
+    _draw_tracked_text(
+        draw,
+        ((W - MX) * S, meta_y),
+        "MIT · PYTHON 3.10+",
+        font=f_meta,
+        fill=INK_MUTED,
+        tracking=1.2 * S,
+        align_right=True,
+    )
+
+    # -----------------------------------------------------------------------
+    # 2. Hero Typography Zone — Generous Negative Space (y = 144..320)
+    # -----------------------------------------------------------------------
+    # Optical left alignment compensation (-3px) for curved 'c' glyph
+    _draw_tracked_text(
+        draw,
+        ((MX - 3) * S, 144 * S),
+        "cn-notice-radar",
+        font=f_hero,
+        fill=INK_PRIMARY,
+        tracking=-2.5 * S,
+    )
+
+    _draw_tracked_text(
+        draw,
+        (MX * S, 262 * S),
+        "中文生态双轨公告穿透雷达",
+        font=f_subtitle,
+        fill=INK_SECONDARY,
+        tracking=1.4 * S,
+    )
+
+    # -----------------------------------------------------------------------
+    # 3. Bottom 4-Stage Engineering Pipeline — Pure 1px Hairline Swiss Grid
+    # -----------------------------------------------------------------------
+    steps = [
+        ("01", "官网 / RSS", "双轨隔离采集"),
+        ("02", "详情页解析", "GBK / UTF-8 清洗"),
+        ("03", "公众号穿透", "公开推文与长图"),
+        ("04", "3× 放大 OCR", "飞书 / 钉钉 / 邮件"),
+    ]
+
+    col_w = CW // 4  # 280px per column
+    num_y = 402 * S
+    title_y = 440 * S
+    desc_y = 480 * S
+
+    # Vertical optical midpoint of index numbers for exact arrow alignment
+    num_bbox = draw.textbbox((0, 0), "01", font=f_num)
+    arrow_y = num_y + (num_bbox[1] + num_bbox[3]) / 2.0
+
+    for idx, (num, title, desc) in enumerate(steps):
+        col_x = MX + idx * col_w
+
+        # Index number in sole vermilion accent
+        num_w = _draw_tracked_text(
+            draw,
+            (col_x * S, num_y),
+            num,
+            font=f_num,
+            fill=ACCENT_RED,
+            tracking=0.8 * S,
+        )
+
+        # Horizontal hairline arrow connecting stage i -> i+1
+        if idx < len(steps) - 1:
+            arrow_x1 = col_x * S + num_w + 16 * S
+            arrow_x2 = (MX + (idx + 1) * col_w - 22) * S
+            _draw_flow_arrow(draw, arrow_x1, arrow_x2, arrow_y, ARROW_LINE, scale=S)
+
+        # Stage title (line 1)
+        draw.text((col_x * S, title_y), title, fill=INK_PRIMARY, font=f_step_title)
+
+        # Stage concise descriptor (line 2)
+        draw.text((col_x * S, desc_y), desc, fill=INK_SECONDARY, font=f_step_desc)
+
+    # -----------------------------------------------------------------------
+    # 4. Quiet Monospace Specification Footer (y = 556..600)
+    # -----------------------------------------------------------------------
+    footer_y = 576 * S
+    _draw_tracked_text(
+        draw,
+        (MX * S, footer_y),
+        "Fault-Isolated · Baseline Silence · Offline Quality Gate",
+        font=f_footer,
+        fill=INK_MUTED,
+        tracking=0.3 * S,
+    )
+    _draw_tracked_text(
+        draw,
+        ((W - MX) * S, footer_y),
+        "github.com/lyrics0097/cn-notice-radar",
+        font=f_footer,
+        fill=INK_MUTED,
+        tracking=0.3 * S,
+        align_right=True,
+    )
+
+    # Downsample 2x -> 1x with Lanczos for crisp anti-aliased print quality
+    img = hi.resize((W, H), Image.Resampling.LANCZOS)
+
+    # Draw razor-sharp 1px structural hairlines natively at 1x (zero blur/aliasing)
+    draw_1x = ImageDraw.Draw(img)
+    # Top header hairline
+    draw_1x.line([(MX, 96), (W - MX, 96)], fill=RULE_LINE, width=1)
+    # Pipeline top grid hairline + 4 subtle 5px downward Swiss tick marks
+    draw_1x.line([(MX, 368), (W - MX, 368)], fill=RULE_LINE, width=1)
+    for idx in range(4):
+        tx = MX + idx * col_w
+        draw_1x.line([(tx, 368), (tx, 374)], fill=RULE_LINE, width=1)
+    # Bottom specification footer hairline
+    draw_1x.line([(MX, 556), (W - MX, 556)], fill=RULE_LINE, width=1)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    # Save strictly as 24-bit RGB with zero PNG text/EXIF chunks
+    # Strictly 24-bit RGB PNG with zero metadata chunks (only IHDR/IDAT/IEND)
     img.convert("RGB").save(output_path, format="PNG", optimize=True)
+    _verify_clean_png(output_path, (W, H))
 
 
 if __name__ == "__main__":
