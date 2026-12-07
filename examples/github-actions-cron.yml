@@ -1,0 +1,35 @@
+name: CN-Notice-Radar Scheduled Check
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  radar-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install cn-notice-radar
+        run: pip install -e ".[ocr]"
+
+      - name: Restore SQLite state cache
+        uses: actions/cache@v4
+        with:
+          path: .radar_state.sqlite3
+          key: radar-state-${{ github.run_id }}
+          restore-keys: |
+            radar-state-
+
+      - name: Run one isolated check cycle
+        env:
+          RADAR_WEBHOOK_URL: ${{ secrets.RADAR_WEBHOOK_URL }}
+          RADAR_SMTP_USER: ${{ secrets.RADAR_SMTP_USER }}
+          RADAR_SMTP_PASSWORD: ${{ secrets.RADAR_SMTP_PASSWORD }}
+          RADAR_ALERT_TO: ${{ secrets.RADAR_ALERT_TO }}
+        run: cn-notice-radar check --once -c examples/radar.yaml

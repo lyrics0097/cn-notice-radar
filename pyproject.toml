@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cn-notice-radar"
+version = "0.1.0"
+description = "Dual-track Chinese announcement radar with 4-hop penetration (Official Site -> Detail -> Public WeChat Article -> 3x Upscaled Image OCR) and offline behavioral quality gate."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "lyrics0097", email = "lyrics0097@users.noreply.github.com" },
+]
+keywords = [
+  "notice-monitor",
+  "announcement-radar",
+  "chinese-ocr",
+  "rss-monitor",
+  "wechat-article",
+  "webhook-notifier",
+  "automation",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Education",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Utilities",
+]
+dependencies = [
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+ocr = [
+  "Pillow>=10.0",
+  "pytesseract>=0.3.10",
+]
+paddleocr = [
+  "Pillow>=10.0",
+  "paddleocr>=2.7.0",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+cn-notice-radar = "cn_notice_radar.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/lyrics0097/cn-notice-radar"
+Repository = "https://github.com/lyrics0097/cn-notice-radar"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

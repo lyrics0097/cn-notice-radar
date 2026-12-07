@@ -1,0 +1,74 @@
+# CN-Notice-Radar 30-Second Starter Configuration
+# Store real credentials in environment variables (${ENV_VAR}); never commit secrets.
+
+state_db: ".radar_state.sqlite3"
+baseline_on_first_run: true
+max_consecutive_failures: 5
+poll_interval_seconds: 600
+ocr_engine: "tesseract"   # tesseract | paddleocr | none
+ocr_lang: "chi_sim+eng"
+
+global_rules:
+  include_keywords:
+    - "夏令营"
+    - "推免"
+    - "调剂"
+    - "提前批"
+    - "奖学金"
+  exclude_keywords:
+    - "采购招标"
+    - "废标公告"
+  match_in_ocr: true
+
+sources:
+  # Track 1: Public HTML announcement board (with 4-hop WeChat + 3x OCR)
+  - id: "grad-admission-demo"
+    name: "研究生招生信息网（示例占位）"
+    type: "html_list"
+    url: "https://notice.example.edu.cn/admission/"
+    enabled: true
+    link_pattern: '/admission/20\d{2}/'
+    max_items: 20
+    fetch_detail: true
+    follow_wechat: true
+    enable_ocr: true
+    ocr_scale: 3.0
+    max_ocr_images: 3
+    rules:
+      include_keywords:
+        - "复试名单"
+        - "拟录取"
+
+  # Track 2: Standard RSS/Atom feed (physically isolated from Track 1)
+  - id: "tech-jobs-rss-demo"
+    name: "技术博客与校招动态 RSS（示例占位）"
+    type: "rss"
+    url: "https://blog.example.org/rss.xml"
+    enabled: true
+    max_items: 15
+    fetch_detail: false
+    follow_wechat: true
+    enable_ocr: false
+
+notifiers:
+  - id: "console"
+    type: "console"
+    enabled: true
+
+  - id: "feishu"
+    type: "webhook"
+    enabled: false
+    provider: "feishu"    # feishu | dingtalk | wecom | generic
+    url: "${RADAR_WEBHOOK_URL}"
+
+  - id: "smtp"
+    type: "smtp_email"
+    enabled: false
+    host: "smtp.example.com"
+    port: 465
+    use_ssl: true
+    username: "${RADAR_SMTP_USER}"
+    password_env: "RADAR_SMTP_PASSWORD"
+    sender: "${RADAR_SMTP_USER}"
+    recipients:
+      - "${RADAR_ALERT_TO}"

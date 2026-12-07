@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.radar_state.sqlite3
+dist/
+build/
+.venv/
+venv/
+.env
+*.local.yaml
